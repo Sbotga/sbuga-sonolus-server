@@ -469,7 +469,7 @@ async def _check_and_update_charts():
         combo = score.combo_count
         duration = round(score.duration)
         buf = io.BytesIO()
-        next_sekai.export(buf, score, as_compressed=True)
+        next_sekai.export(buf, score, as_compressed=True, smooth_guide_fade=True)
         return combo, duration, buf.getvalue()
 
     async def process_one(

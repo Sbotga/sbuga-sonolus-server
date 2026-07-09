@@ -632,7 +632,7 @@ def _convert_chart_bytes(chart_bytes: bytes) -> tuple[bytes, int]:
     score = pjsk.load(chart_bytes)
     combo_count = score.combo_count
     buf = io.BytesIO()
-    next_sekai.export(buf, score, as_compressed=True)
+    next_sekai.export(buf, score, as_compressed=True, smooth_guide_fade=True)
     return buf.getvalue(), combo_count
 
 
