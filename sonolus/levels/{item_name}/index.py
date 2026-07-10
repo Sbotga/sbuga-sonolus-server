@@ -312,6 +312,10 @@ async def _handle_custom_level(
     level.name = item_name
     if chart_title:
         level.title = chart_title
+    # # official-creator charts have a real charter; credit them as the level author
+    # official_creator = (metadata.get("officialCreator") or {}).get("name")
+    # if official_creator:
+    #     level.author = official_creator
     level.data = SRL(
         hash=chart_hash, url=f"{source}/sonolus/custom_charts/{region}-{chart_id}"
     )
