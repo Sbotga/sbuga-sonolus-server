@@ -53,6 +53,8 @@ _bundle_hashes: dict[str, dict[str, str]] = (
 _file_hashes: dict[str, dict[str, str]] = {}  # {music_id_str: {suffix: sha1}}
 _versions: dict = {}
 _CHECK_INTERVAL = 60
+_FORCE_REFRESH_EVERY = 10  # force music re-fetch every N cycles (picks up alias changes)
+_check_cycle = 0
 _lock = asyncio.Lock()
 _chart_404s: set[tuple[int, str]] = (
     set()
@@ -197,7 +199,9 @@ async def _load_file_hashes_from_db():
 
 
 async def _check_and_update_music():
-    global _music_cache, _search_map_data, _versions
+    global _music_cache, _search_map_data, _versions, _check_cycle
+
+    _check_cycle += 1
 
     from helpers.config_loader import get_config
 
@@ -216,7 +220,11 @@ async def _check_and_update_music():
     for r, v in zip(regions, version_results):
         new_versions_map[r] = v["data_version"] if v else ""
 
-    if _music_cache:
+    force = _check_cycle >= _FORCE_REFRESH_EVERY
+    if force:
+        _check_cycle = 0
+
+    if _music_cache and not force:
         changed = False
         for r in regions:
             old = _versions.get(r, {}).get("data_version", "")
@@ -226,7 +234,7 @@ async def _check_and_update_music():
         if not changed:
             return
 
-    print("[DataWorker] data version changed, fetching music data...")
+    print("[DataWorker] fetching music data...")
     async with aiohttp.ClientSession() as session:
         music_results = await asyncio.gather(
             *[
