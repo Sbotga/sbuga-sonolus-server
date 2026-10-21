@@ -626,8 +626,8 @@ async def fetch_custom_chart_metadata(chart_id: str, region: str) -> dict:
 
 
 def _convert_chart_bytes(chart_bytes: bytes) -> tuple[bytes, int]:
-    from sonolus_converters import pjsk
-    from sonolus_converters.LevelData import next_sekai
+    from rg_converters.converters import pjsk
+    from rg_converters.converters.LevelData import next_sekai
 
     score = pjsk.load(chart_bytes)
     combo_count = score.combo_count

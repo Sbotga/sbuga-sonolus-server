@@ -13,7 +13,7 @@ async def main():
     set_config_path(config_path)
     config = get_config()
 
-    from sonolus_converters import __version__ as converter_version
+    from rg_converters import __version__ as converter_version
 
     pool = await asyncpg.create_pool(
         host=config["psql"]["host"],

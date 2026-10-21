@@ -5,7 +5,7 @@ aiohttp
 redis
 pydantic
 python-multipart
-git+https://github.com/UntitledCharts/sonolus-level-converters
+rg-converters
 rapidfuzz
 cutlet
 unidic

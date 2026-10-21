@@ -403,7 +403,7 @@ async def _check_and_update_charts():
             return ""
         return hashlib.md5(json.dumps(sorted(bundles.items())).encode()).hexdigest()
 
-    from sonolus_converters import __version__ as converter_version
+    from rg_converters import __version__ as converter_version
     from packaging.version import Version
 
     current_ver = Version(converter_version)
@@ -469,8 +469,8 @@ async def _check_and_update_charts():
     processed = 0
 
     def _convert_chart(chart_bytes: bytes) -> tuple[int, int, bytes]:
-        from sonolus_converters import sus
-        from sonolus_converters.LevelData import next_sekai
+        from rg_converters.converters import sus
+        from rg_converters.converters.LevelData import next_sekai
 
         text = chart_bytes.decode("utf-8")
         score = sus.load(io.StringIO(text))
