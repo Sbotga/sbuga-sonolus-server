@@ -469,18 +469,19 @@ async def _check_and_update_charts():
     processed = 0
 
     def _convert_chart(chart_bytes: bytes) -> tuple[int, int, bytes]:
-        from rg_converters.converters import sus
-        from rg_converters.converters.LevelData import next_sekai
+        from rg_converters.format import sus
+        from rg_converters.format.sonolus_leveldata import next_sekai
 
-        text = chart_bytes.decode("utf-8")
-        score = sus.load(io.StringIO(text))
+        score = sus.loads(chart_bytes.decode("utf-8"))
         combo = score.combo_count
         duration = round(score.duration)
-        buf = io.BytesIO()
-        next_sekai.export(
-            buf, score, as_compressed=True, smooth_guide_fade=True, use_guide_layer=True
+        leveldata, _ = next_sekai.dumps(
+            score,
+            next_sekai.ExportOptions(
+                compressed=True, smooth_guide_fade=True, use_guide_layer=True
+            ),
         )
-        return combo, duration, buf.getvalue()
+        return combo, duration, leveldata
 
     async def process_one(
         http_session: aiohttp.ClientSession,

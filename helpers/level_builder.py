@@ -1,7 +1,6 @@
 import json
 import random
 import time
-import io
 from collections import OrderedDict
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
@@ -626,16 +625,18 @@ async def fetch_custom_chart_metadata(chart_id: str, region: str) -> dict:
 
 
 def _convert_chart_bytes(chart_bytes: bytes) -> tuple[bytes, int]:
-    from rg_converters.converters import pjsk
-    from rg_converters.converters.LevelData import next_sekai
+    from rg_converters.format import pjsk
+    from rg_converters.format.sonolus_leveldata import next_sekai
 
     score = pjsk.load(chart_bytes)
     combo_count = score.combo_count
-    buf = io.BytesIO()
-    next_sekai.export(
-        buf, score, as_compressed=True, smooth_guide_fade=True, use_guide_layer=True
+    leveldata, _ = next_sekai.dumps(
+        score,
+        next_sekai.ExportOptions(
+            compressed=True, smooth_guide_fade=True, use_guide_layer=True
+        ),
     )
-    return buf.getvalue(), combo_count
+    return leveldata, combo_count
 
 
 async def get_converted_chart(chart_id: str, region: str) -> tuple[bytes, int]:
