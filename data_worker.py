@@ -2,6 +2,8 @@ import asyncio
 import io
 import json
 import os
+import time
+from typing import NamedTuple
 
 import aiohttp
 import asyncpg
@@ -56,10 +58,18 @@ _CHECK_INTERVAL = 60
 _FORCE_REFRESH_EVERY = 10  # force music re-fetch every N cycles (picks up alias changes)
 _check_cycle = 0
 _lock = asyncio.Lock()
-_chart_404s: set[tuple[int, str]] = (
-    set()
-)  # (music_id, difficulty) that 404'd this session
-_hash_404s: set[tuple[int, str]] = set()  # (music_id, hash_key) that 404'd this session
+_RETRY_MAX_DELAY = 1800
+_revision = 0  # bumped on any served data change so app workers re-pull
+
+
+class _Miss(NamedTuple):
+    bundle_hash: str
+    attempts: int
+    retry_at: float
+
+
+_chart_misses: dict[tuple[int, str], _Miss] = {}  # (music_id, difficulty)
+_asset_misses: dict[tuple[int, str], _Miss] = {}  # (music_id, hash_key)
 
 _api_url: str = ""
 _s3_config: dict = {}
@@ -68,6 +78,33 @@ _db_pool: asyncpg.Pool | None = None
 
 def _ensure_dirs():
     os.makedirs("cache", exist_ok=True)
+
+
+def _mark_changed():
+    global _revision
+    _revision += 1
+
+
+def _can_retry(
+    misses: dict[tuple[int, str], _Miss], key: tuple[int, str], bundle_hash: str
+) -> bool:
+    miss = misses.get(key)
+    return (
+        miss is None
+        or miss.bundle_hash != bundle_hash
+        or time.monotonic() >= miss.retry_at
+    )
+
+
+def _record_miss(
+    misses: dict[tuple[int, str], _Miss], key: tuple[int, str], bundle_hash: str
+) -> int:
+    # first retry lands on the next scheduled update, then backs off
+    prev = misses.get(key)
+    attempts = prev.attempts + 1 if prev and prev.bundle_hash == bundle_hash else 1
+    delay = min(_CHECK_INTERVAL * 2 ** (attempts - 1), _RETRY_MAX_DELAY)
+    misses[key] = _Miss(bundle_hash, attempts, time.monotonic() + delay)
+    return delay
 
 
 def _load_from_disk():
@@ -261,6 +298,11 @@ async def _check_and_update_music():
         print("[DataWorker] no data received, skipping")
         return
 
+    if new_cache == _music_cache:
+        for r in regions:
+            _versions.setdefault(r, {})["data_version"] = new_versions_map[r]
+        return
+
     print("[DataWorker] building search maps...")
     music_data_typed = {
         r: [Music.model_validate(m) for m in new_cache[r]] for r in regions
@@ -293,6 +335,7 @@ async def _check_and_update_music():
     _search_map_data = new_search_data
     for r in regions:
         _versions.setdefault(r, {})["data_version"] = new_versions_map[r]
+    _mark_changed()
 
     _save_music_to_disk()
     counts = " ".join(f"{r}={len(new_cache[r])}" for r in regions if new_cache[r])
@@ -322,11 +365,14 @@ async def _check_and_update_charts():
     # fetch all music bundles (jacket, long, short, score)
     async with aiohttp.ClientSession() as session:
         jp_assetinfo, en_assetinfo = await asyncio.gather(
+            # synced: only bundles already on s3, with the hash that was uploaded
             _fetch_json(
-                session, f"{_api_url}/api/pjsk_data/assetinfo?region=jp&filter=music/"
+                session,
+                f"{_api_url}/api/pjsk_data/assetinfo?region=jp&filter=music/&synced=true",
             ),
             _fetch_json(
-                session, f"{_api_url}/api/pjsk_data/assetinfo?region=en&filter=music/"
+                session,
+                f"{_api_url}/api/pjsk_data/assetinfo?region=en&filter=music/&synced=true",
             ),
         )
     if not jp_assetinfo and not en_assetinfo:
@@ -393,8 +439,10 @@ async def _check_and_update_charts():
         if bundle_type == "score":
             bundle_hash_map[music_id] = info["hash"]
 
-    _bundle_hashes.clear()
-    _bundle_hashes.update(new_bundle_hashes)
+    if new_bundle_hashes != _bundle_hashes:
+        _bundle_hashes.clear()
+        _bundle_hashes.update(new_bundle_hashes)
+        _mark_changed()
 
     import hashlib
 
@@ -412,42 +460,31 @@ async def _check_and_update_charts():
         rows = await conn.fetch(
             "SELECT music_id, difficulty, bundle_hash, converter_version FROM chart_data"
         )
-    db_bundle_hashes: dict[int, str] = {}
-    db_converter_versions: dict[int, str] = {}
-    existing_set: set[tuple[int, str]] = set()
-    for r in rows:
-        db_bundle_hashes[r["music_id"]] = r["bundle_hash"]
-        db_converter_versions[r["music_id"]] = r["converter_version"]
-        existing_set.add((r["music_id"], r["difficulty"]))
+    # per difficulty so a partially processed bundle still retries its missing charts
+    db_charts: dict[tuple[int, str], tuple[str, str]] = {
+        (r["music_id"], r["difficulty"]): (r["bundle_hash"], r["converter_version"])
+        for r in rows
+    }
 
-    changed_music_ids: set[int] = set()
-    for music_id, remote_hash in bundle_hash_map.items():
-        if db_bundle_hashes.get(music_id) != remote_hash:
-            changed_music_ids.add(music_id)
-        else:
-            db_ver = db_converter_versions.get(music_id, "")
-            if not db_ver or Version(db_ver) < current_ver:
-                changed_music_ids.add(music_id)
-
-    if not changed_music_ids:
-        combined_hash = _hash_known(bundle_hash_map)
-        for r in regions:
-            _versions.setdefault(r, {})["assetinfo_hash"] = combined_hash
-        return
-
-    to_process: dict[int, dict[str, str]] = {}
-    for music in merged:
-        if music.id in changed_music_ids:
-            to_process[music.id] = {
-                d.difficulty: d.chart_url for d in music.difficulties
-            }
+    def _is_stale(music_id: int, difficulty: str, bh: str) -> bool:
+        db = db_charts.get((music_id, difficulty))
+        if not db or db[0] != bh:
+            return True
+        db_ver = db[1]
+        return not db_ver or (
+            db_ver != converter_version and Version(db_ver) < current_ver
+        )
 
     all_tasks: list[tuple[int, str, str, str]] = []
-    for music_id, diff_urls in to_process.items():
-        bh = bundle_hash_map.get(music_id, "")
-        for difficulty, url in diff_urls.items():
-            if (music_id, difficulty) not in _chart_404s:
-                all_tasks.append((music_id, difficulty, url, bh))
+    for music in merged:
+        bh = bundle_hash_map.get(music.id)
+        if not bh:
+            continue
+        for d in music.difficulties:
+            if _is_stale(music.id, d.difficulty, bh) and _can_retry(
+                _chart_misses, (music.id, d.difficulty), bh
+            ):
+                all_tasks.append((music.id, d.difficulty, d.chart_url, bh))
 
     if not all_tasks:
         combined_hash = _hash_known(bundle_hash_map)
@@ -457,7 +494,7 @@ async def _check_and_update_charts():
 
     total_charts = len(all_tasks)
     print(
-        f"[DataWorker] processing {total_charts} charts across {len(to_process)} bundles..."
+        f"[DataWorker] processing {total_charts} charts across {len({t[0] for t in all_tasks})} bundles..."
     )
 
     from concurrent.futures import ThreadPoolExecutor
@@ -496,9 +533,12 @@ async def _check_and_update_charts():
         async with download_sem:
             chart_bytes = await _fetch_bytes(http_session, url)
 
+        key = (music_id, difficulty)
         if not chart_bytes:
-            print(f"[DataWorker] chart 404: {music_id}/{difficulty}")
-            _chart_404s.add((music_id, difficulty))
+            delay = _record_miss(_chart_misses, key, bh)
+            print(
+                f"[DataWorker] chart 404: {music_id}/{difficulty} (retry in {delay // 60}m)"
+            )
             return
 
         try:
@@ -539,9 +579,14 @@ async def _check_and_update_charts():
             _chart_info[music_id][difficulty] = {"combo": combo, "duration": duration}
             mid_str = str(music_id)
             _file_hashes.setdefault(mid_str, {})[f"score/{difficulty}"] = file_hash
+            _chart_misses.pop(key, None)
+            _mark_changed()
 
         except Exception as e:
-            print(f"[DataWorker] chart error {music_id}/{difficulty}: {e}")
+            delay = _record_miss(_chart_misses, key, bh)
+            print(
+                f"[DataWorker] chart error {music_id}/{difficulty}: {e} (retry in {delay // 60}m)"
+            )
 
         processed += 1
         print(f"[DataWorker] charts {processed}/{total_charts}")
@@ -605,17 +650,14 @@ async def _hash_asset_files():
             continue
 
         jacket_bh = bundle_info.get("jacket", "")
-        if jacket_bh and db_bundle_markers.get((music.id, "jacket")) != jacket_bh:
-            if music.jacket_url:
-                urls_to_hash.append((music.id, "jacket", music.jacket_url, jacket_bh))
-            if music.background_v1_url:
-                urls_to_hash.append(
-                    (music.id, "bgv1", music.background_v1_url, jacket_bh)
-                )
-            if music.background_v3_url:
-                urls_to_hash.append(
-                    (music.id, "bgv3", music.background_v3_url, jacket_bh)
-                )
+        if jacket_bh:
+            for hash_key, url in (
+                ("jacket", music.jacket_url),
+                ("bgv1", music.background_v1_url),
+                ("bgv3", music.background_v3_url),
+            ):
+                if url and db_bundle_markers.get((music.id, hash_key)) != jacket_bh:
+                    urls_to_hash.append((music.id, hash_key, url, jacket_bh))
 
         for vocal in music.vocals:
             abn = vocal.assetbundle_name
@@ -634,7 +676,9 @@ async def _hash_asset_files():
                 if url:
                     urls_to_hash.append((music.id, f"short/{abn}", url, short_bh))
 
-    urls_to_hash = [u for u in urls_to_hash if (u[0], u[1]) not in _hash_404s]
+    urls_to_hash = [
+        u for u in urls_to_hash if _can_retry(_asset_misses, (u[0], u[1]), u[3])
+    ]
     if not urls_to_hash:
         return
 
@@ -656,10 +700,13 @@ async def _hash_asset_files():
             mid_str = str(music_id)
             _file_hashes.setdefault(mid_str, {})[hash_key] = sha1
             db_inserts.append((music_id, hash_key, sha1, bh))
+            _asset_misses.pop((music_id, hash_key), None)
             hashed += 1
         else:
-            print(f"[DataWorker] asset 404: {music_id}/{hash_key}")
-            _hash_404s.add((music_id, hash_key))
+            delay = _record_miss(_asset_misses, (music_id, hash_key), bh)
+            print(
+                f"[DataWorker] asset 404: {music_id}/{hash_key} (retry in {delay // 60}m)"
+            )
         done += 1
 
     BATCH = 100
@@ -682,6 +729,7 @@ async def _hash_asset_files():
                 """,
                 db_inserts,
             )
+        _mark_changed()
 
     print(f"[DataWorker] hashed {hashed}/{total_to_hash} asset files")
 
@@ -776,7 +824,7 @@ async def get_file_hashes():
 
 @app.get("/versions")
 async def get_versions():
-    return _versions
+    return {**_versions, "revision": _revision}
 
 
 def start_data_worker(api_url: str, port: int = 39042):

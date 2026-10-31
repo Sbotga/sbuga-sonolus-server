@@ -102,6 +102,12 @@ async def _do_update():
     _updating = True
     try:
         session = await _get_session()
+        # snapshot versions first so changes made mid-pull trigger another pull
+        async with session.get(f"{DATA_WORKER_URL}/versions") as resp:
+            if resp.status != 200:
+                return
+            new_versions = await resp.json()
+
         async with session.get(f"{DATA_WORKER_URL}/musics") as resp:
             if resp.status != 200:
                 return
@@ -149,12 +155,7 @@ async def _do_update():
         _file_hashes.update(new_file_hashes)
 
         _music_data = new_music_data
-
-        session = await _get_session()
-        async with session.get(f"{DATA_WORKER_URL}/versions") as resp:
-            if resp.status == 200:
-                new_versions = await resp.json()
-                _known_version = json.dumps(new_versions, sort_keys=True)
+        _known_version = json.dumps(new_versions, sort_keys=True)
 
         print("[SSS Worker] data updated")
     except Exception as e:
