@@ -13,6 +13,7 @@ from helpers.models.api.music import (
     GameCharacterData,
     Music,
     MusicArtist,
+    MusicDifficulty,
     MusicVocal,
     OutsideCharacterData,
     get_vocal_artist,
@@ -582,6 +583,45 @@ def get_other_difficulties(
 
 def get_other_versions(music: Music, current_vocal_id: int) -> list[MusicVocal]:
     return [v for v in music.vocals if v.id != current_vocal_id]
+
+
+_VERSION_CAPTION_RANK: dict[str, int] = {
+    "VIRTUAL SINGER ver.": 0,
+    "SEKAI ver.": 1,
+}
+
+_DIFFICULTY_RANK: dict[str, int] = {
+    "append": 0,
+    "master": 1,
+    "expert": 2,
+    "hard": 3,
+    "normal": 4,
+    "easy": 5,
+}
+
+
+def _version_rank(vocal: MusicVocal) -> int:
+    return _VERSION_CAPTION_RANK.get(translate_caption(vocal.caption, "en"), 2)
+
+
+def _difficulty_rank(difficulty: str) -> int:
+    return _DIFFICULTY_RANK.get(difficulty, 99)
+
+
+def order_vocals(music: Music) -> list[MusicVocal]:
+    return sorted(music.vocals, key=lambda v: (_version_rank(v), v.id))
+
+
+def order_difficulties(music: Music) -> list[MusicDifficulty]:
+    return sorted(music.difficulties, key=lambda d: _difficulty_rank(d.difficulty))
+
+
+def ordered_level_keys(music: Music) -> list[tuple[int, int, str]]:
+    return [
+        (music.id, vocal.id, diff.difficulty)
+        for vocal in order_vocals(music)
+        for diff in order_difficulties(music)
+    ]
 
 
 def get_same_artist_musics(

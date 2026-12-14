@@ -11,8 +11,9 @@ from helpers.level_builder import (
     get_merged_musics,
     build_level_item,
     has_music_data,
+    ordered_level_keys,
 )
-from helpers.search import fuzzy_search, LevelKey
+from helpers.search import search_music_ids, LevelKey
 from helpers.models.sonolus.response import ServerItemList
 
 router = APIRouter()
@@ -61,18 +62,14 @@ async def main(
     diff_map = {(m.id, d.difficulty): d for m in musics for d in m.difficulties}
 
     if keywords.strip():
-        matched_keys = fuzzy_search(keywords)
+        matched_ids = search_music_ids(keywords)
         all_keys: list[LevelKey] = []
-        seen = set()
-        for lk in matched_keys:
-            mid, vid, dname = lk
-            if (
-                mid in music_map
-                and (mid, vid) in vocal_map
-                and (mid, dname) in diff_map
-            ):
-                if lk not in seen:
-                    seen.add(lk)
+        for mid in matched_ids:
+            music = music_map.get(mid)
+            if not music:
+                continue
+            for lk in ordered_level_keys(music):
+                if (lk[0], lk[1]) in vocal_map and (lk[0], lk[2]) in diff_map:
                     all_keys.append(lk)
     else:
         all_keys = [

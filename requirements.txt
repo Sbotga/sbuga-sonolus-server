@@ -5,7 +5,7 @@ aiohttp
 redis
 pydantic
 python-multipart
-rg-converters>=3.0.0
+rg-converters>=3.2.2
 rapidfuzz
 cutlet
 unidic

@@ -102,7 +102,15 @@ def _save_to_disk():
 
 
 def _load_from_disk() -> bool:
-    global _search_map, _vocal_id_map, _playlist_map, _all_artists, _all_captions, _min_level, _max_level, _cached_versions
+    global \
+        _search_map, \
+        _vocal_id_map, \
+        _playlist_map, \
+        _all_artists, \
+        _all_captions, \
+        _min_level, \
+        _max_level, \
+        _cached_versions
     if not os.path.exists(CACHE_FILE):
         return False
     try:
@@ -246,40 +254,45 @@ def build_search_maps(
     print(f"[SSS] Search maps built: {len(_search_map)} keys")
 
 
-def fuzzy_search(
-    query: str, sensitivity: float = 0.65, limit: int = 200
-) -> list[LevelKey]:
+def _key_similarity(query_pp: str, key: str) -> float:
+    similarity = fuzz.token_set_ratio(query_pp, key)
+    edit_distance = Levenshtein.distance(query_pp, key)
+
+    if edit_distance > 5:
+        # only penalize character changes, not added/removed text
+        excess = abs(len(key) - len(query_pp))
+        real_edits = max(0, edit_distance - excess)
+        excess_penalty = max(0, excess - 5) * 2
+        edit_penalty = max(0, real_edits - 5) * 5
+        similarity -= excess_penalty + edit_penalty
+
+    return similarity
+
+
+def search_music_ids(
+    query: str, sensitivity: float = 0.65, limit: int = 300
+) -> list[int]:
     if not _search_map or not query.strip():
         return []
 
     sensitivity_100 = sensitivity * 100
     query_pp = preprocess(query)
 
-    scores: dict[LevelKey, float] = {}
+    scores: dict[int, float] = {}
 
     for key, level_keys in _search_map.items():
-        similarity = fuzz.token_set_ratio(query_pp, key)
-        edit_distance = Levenshtein.distance(query_pp, key)
+        similarity = _key_similarity(query_pp, key)
+        if similarity < sensitivity_100:
+            continue
 
-        if edit_distance > 5:
-            # only penalize character changes, not added/removed text
-            excess = abs(len(key) - len(query_pp))
-            real_edits = max(0, edit_distance - excess)
-            excess_penalty = max(0, excess - 5) * 2
-            edit_penalty = max(0, real_edits - 5) * 5
-            similarity -= excess_penalty + edit_penalty
+        vocal_lks = _vocal_id_map.get(key)
+        for lk in level_keys:
+            mid = lk[0]
+            score = similarity * 0.9 if vocal_lks and lk in vocal_lks else similarity
+            if mid not in scores or score > scores[mid]:
+                scores[mid] = score
 
-        if similarity >= sensitivity_100:
-            vocal_lks = _vocal_id_map.get(key)
-            for lk in level_keys:
-                score = (
-                    similarity * 0.9 if vocal_lks and lk in vocal_lks else similarity
-                )
-                if lk not in scores or score > scores[lk]:
-                    scores[lk] = score
-
-    sorted_keys = sorted(scores.keys(), key=lambda lk: scores[lk], reverse=True)
-    return sorted_keys[:limit]
+    return sorted(scores, key=lambda mid: (-scores[mid], mid))[:limit]
 
 
 def fuzzy_search_playlists(
@@ -294,27 +307,24 @@ def fuzzy_search_playlists(
     scores: dict[int, float] = {}
 
     for key, music_ids in _playlist_map.items():
-        similarity = fuzz.token_set_ratio(query_pp, key)
-        edit_distance = Levenshtein.distance(query_pp, key)
-
-        if edit_distance > 5:
-            excess = abs(len(key) - len(query_pp))
-            real_edits = max(0, edit_distance - excess)
-            excess_penalty = max(0, excess - 5) * 2
-            edit_penalty = max(0, real_edits - 5) * 5
-            similarity -= excess_penalty + edit_penalty
-
+        similarity = _key_similarity(query_pp, key)
         if similarity >= sensitivity_100:
             for mid in music_ids:
                 if mid not in scores or similarity > scores[mid]:
                     scores[mid] = similarity
 
-    sorted_ids = sorted(scores.keys(), key=lambda mid: scores[mid], reverse=True)
-    return sorted_ids[:limit]
+    return sorted(scores, key=lambda mid: (-scores[mid], mid))[:limit]
 
 
 def load_from_response(data: dict):
-    global _search_map, _vocal_id_map, _playlist_map, _all_artists, _all_captions, _min_level, _max_level
+    global \
+        _search_map, \
+        _vocal_id_map, \
+        _playlist_map, \
+        _all_artists, \
+        _all_captions, \
+        _min_level, \
+        _max_level
     _search_map = {k: {tuple(lk) for lk in v} for k, v in data["search_map"].items()}
     _vocal_id_map = {
         k: {tuple(lk) for lk in v} for k, v in data.get("vocal_id_map", {}).items()

@@ -9,6 +9,8 @@ from helpers.level_builder import (
     get_display_title,
     get_mv_tags,
     format_release_line,
+    order_vocals,
+    order_difficulties,
 )
 
 _COLLAB_PREFIX = "sss-collab-"
@@ -104,8 +106,11 @@ async def build_playlist_item(
     if music.published_at > int(time.time() * 1000):
         tags.append(Tag(title=spoiler_tag, icon="show"))
 
+    ordered_vocals = order_vocals(music)
+    ordered_diffs = order_difficulties(music)
+
     seen = set()
-    for v in music.vocals:
+    for v in ordered_vocals:
         translated = translate_caption(v.caption, localization)
         if translated not in seen:
             seen.add(translated)
@@ -113,10 +118,9 @@ async def build_playlist_item(
 
     tags.extend(get_mv_tags(music, localization))
 
-    sorted_diffs = sorted(music.difficulties, key=lambda d: d.play_level, reverse=True)
     levels: list[LevelItem] = []
-    for vocal in music.vocals:
-        for diff in sorted_diffs:
+    for vocal in ordered_vocals:
+        for diff in ordered_diffs:
             level = build_level_item(
                 music=music,
                 vocal=vocal,

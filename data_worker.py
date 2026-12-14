@@ -49,13 +49,15 @@ CREATE TABLE IF NOT EXISTS file_hashes (
 _music_cache: dict[str, list[dict]] = {}
 _search_map_data: dict = {}
 _chart_info: dict[int, dict[str, dict]] = {}
-_bundle_hashes: dict[str, dict[str, str]] = (
-    {}
-)  # {music_id_str: {jacket, score, long/{abn}, short/{abn}}}
+_bundle_hashes: dict[
+    str, dict[str, str]
+] = {}  # {music_id_str: {jacket, score, long/{abn}, short/{abn}}}
 _file_hashes: dict[str, dict[str, str]] = {}  # {music_id_str: {suffix: sha1}}
 _versions: dict = {}
 _CHECK_INTERVAL = 60
-_FORCE_REFRESH_EVERY = 10  # force music re-fetch every N cycles (picks up alias changes)
+_FORCE_REFRESH_EVERY = (
+    10  # force music re-fetch every N cycles (picks up alias changes)
+)
 _check_cycle = 0
 _lock = asyncio.Lock()
 _RETRY_MAX_DELAY = 1800
@@ -214,9 +216,9 @@ async def _load_chart_info_from_db():
         file_hash = row["file_hash"]
         if file_hash:
             mid_str = str(mid)
-            _file_hashes.setdefault(mid_str, {})[
-                f"score/{row['difficulty']}"
-            ] = file_hash
+            _file_hashes.setdefault(mid_str, {})[f"score/{row['difficulty']}"] = (
+                file_hash
+            )
     total = sum(len(d) for d in _chart_info.values())
     print(f"[DataWorker] loaded {total} chart infos from db")
 
