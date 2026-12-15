@@ -20,7 +20,7 @@ from helpers.models.api.music import (
     translate_caption,
 )
 from helpers.search import load_from_response
-from helpers.data_compilers import compile_backgrounds_list
+from helpers.data_compilers import compile_backgrounds_list, compile_pjsk_level_bg_data
 from helpers.models.sonolus.item import LevelItem, UseItem, BackgroundItem
 from helpers.models.sonolus.misc import SRL, Tag
 from locales.locale import Locale
@@ -515,7 +515,7 @@ def build_level_item(
                 author="",
                 tags=[],
                 thumbnail=_srl(cover_url, music.id, "jacket"),
-                data=template_bg.data,
+                data=compile_pjsk_level_bg_data(levelbg),
                 image=_srl(bg_image_url, music.id, f"bg{levelbg}"),
                 configuration=template_bg.configuration,
             ),

@@ -75,6 +75,15 @@ def compile_effects_list(source: str = None) -> list[EffectItem]:
     return compiled_data_list
 
 
+def compile_pjsk_level_bg_data(levelbg: str) -> SRL:
+    key = f"pjsk_bg_data_{levelbg}"
+    if cached.get(key):
+        return cached[key]
+    srl = repo.get_srl(repo.add_file(f"files/backgrounds/pjsk_template/data-{levelbg}"))
+    cached[key] = srl
+    return srl
+
+
 def compile_backgrounds_list(
     source: str = None, include_hidden: bool = False
 ) -> list[BackgroundItem]:
