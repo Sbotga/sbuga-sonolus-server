@@ -138,8 +138,8 @@ async def _do_update():
             raise RuntimeError("data worker has no music data yet")
 
         new_music_data = {
-            "en": [Music.model_validate(m) for m in raw["en"]],
-            "jp": [Music.model_validate(m) for m in raw["jp"]],
+            region: [Music.model_validate(m) for m in musics]
+            for region, musics in raw.items()
         }
 
         if search_data:
@@ -200,20 +200,33 @@ async def fetch_music_data(api: SbugaAPI) -> dict[str, list[Music]]:
     return _music_data or {"en": [], "jp": []}
 
 
+# base selection when an id exists in several regions (matches api region-priority);
+# display helpers prefer the localized region first, then fall back through the rest
+_REGION_BASE_PRIORITY = ("jp", "en", "cn", "kr", "tw")
+_REGION_DISPLAY_FALLBACK = ("cn", "kr", "tw")
+
+
+def _region_lookup_order(localization: str) -> list[str]:
+    primary = ["jp", "en"] if localization == "ja" else ["en", "jp"]
+    return primary + list(_REGION_DISPLAY_FALLBACK)
+
+
 def get_merged_musics(
     music_data: dict[str, list[Music]],
     show_spoilers: bool,
     localization: str = "en",
 ) -> list[Music]:
-    en_map = {m.id: m for m in music_data.get("en", [])}
-    jp_map = {m.id: m for m in music_data.get("jp", [])}
+    region_maps: dict[str, dict[int, Music]] = {
+        region: {m.id: m for m in musics} for region, musics in music_data.items()
+    }
 
     all_game_chars: dict[int, GameCharacterData] = {}
     all_outside_chars: dict[int, OutsideCharacterData] = {}
     all_artists: dict[int, MusicArtist] = {}
     is_jp = localization == "ja"
     preferred_region = "jp" if is_jp else "en"
-    preferred_map = jp_map if is_jp else en_map
+    preferred_map = region_maps.get(preferred_region, {})
+    base_order = [r for r in _REGION_BASE_PRIORITY if r in region_maps]
 
     for m in music_data.get(preferred_region, []):
         for cid, cdata in m.game_characters.items():
@@ -223,12 +236,16 @@ def get_merged_musics(
         if m.artist:
             all_artists[m.artist.id] = m.artist
 
-    all_ids = set(en_map.keys()) | set(jp_map.keys())
+    all_ids: set[int] = set()
+    for rm in region_maps.values():
+        all_ids.update(rm.keys())
     merged: list[Music] = []
 
     now_ms = int(time.time() * 1000)
     for mid in sorted(all_ids):
-        music = jp_map.get(mid) or en_map.get(mid)
+        music = next(
+            (region_maps[r][mid] for r in base_order if mid in region_maps[r]), None
+        )
         if not music:
             continue
         if not show_spoilers and music.published_at > now_ms:
@@ -280,24 +297,11 @@ def get_display_title(
     music_data: dict[str, list[Music]],
     localization: str,
 ) -> str:
-    en_map = {m.id: m for m in music_data.get("en", [])}
-    jp_map = {m.id: m for m in music_data.get("jp", [])}
-
-    en_music = en_map.get(music_id)
-    jp_music = jp_map.get(music_id)
-
-    if localization == "ja":
-        if jp_music:
-            return jp_music.title
-        if en_music:
-            return en_music.title
-        return f"Music {music_id}"
-    else:
-        if en_music:
-            return en_music.title
-        if jp_music:
-            return jp_music.title
-        return f"Music {music_id}"
+    for region in _region_lookup_order(localization):
+        for m in music_data.get(region, []):
+            if m.id == music_id:
+                return m.title
+    return f"Music {music_id}"
 
 
 def get_display_artist(
@@ -305,24 +309,11 @@ def get_display_artist(
     music_data: dict[str, list[Music]],
     localization: str,
 ) -> str | None:
-    en_map = {m.id: m for m in music_data.get("en", [])}
-    jp_map = {m.id: m for m in music_data.get("jp", [])}
-
-    en_music = en_map.get(music_id)
-    jp_music = jp_map.get(music_id)
-
-    if localization == "ja":
-        if jp_music and jp_music.artist:
-            return jp_music.artist.name
-        if en_music and en_music.artist:
-            return en_music.artist.name
-        return None
-    else:
-        if en_music and en_music.artist:
-            return en_music.artist.name
-        if jp_music and jp_music.artist:
-            return jp_music.artist.name
-        return None
+    for region in _region_lookup_order(localization):
+        for m in music_data.get(region, []):
+            if m.id == music_id and m.artist:
+                return m.artist.name
+    return None
 
 
 def get_chart_info(music_id: int, difficulty: str) -> dict:

@@ -62,6 +62,7 @@ _check_cycle = 0
 _lock = asyncio.Lock()
 _RETRY_MAX_DELAY = 1800
 _revision = 0  # bumped on any served data change so app workers re-pull
+_SUPPORTED_REGIONS = frozenset({"en", "jp", "tw", "kr", "cn"})
 
 
 class _Miss(NamedTuple):
@@ -118,10 +119,9 @@ def _load_from_disk():
             with open(MUSIC_CACHE_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
             _versions = data.get("versions", {})
-            _music_cache = {"en": data["en"], "jp": data["jp"]}
-            print(
-                f"[DataWorker] loaded music from disk en={len(_music_cache['en'])} jp={len(_music_cache['jp'])}"
-            )
+            _music_cache = {k: v for k, v in data.items() if k != "versions"}
+            counts = " ".join(f"{r}={len(v)}" for r, v in _music_cache.items())
+            print(f"[DataWorker] loaded music from disk {counts}")
         except Exception as e:
             print(f"[DataWorker] failed to load music from disk: {e}")
 
@@ -153,11 +153,7 @@ def _save_music_to_disk():
     _ensure_dirs()
     with open(MUSIC_CACHE_FILE, "w", encoding="utf-8") as f:
         json.dump(
-            {
-                "versions": _versions,
-                "en": _music_cache["en"],
-                "jp": _music_cache["jp"],
-            },
+            {"versions": _versions, **_music_cache},
             f,
             ensure_ascii=False,
         )
@@ -245,7 +241,7 @@ async def _check_and_update_music():
     from helpers.config_loader import get_config
 
     all_regions = get_config()["api"]["region-priority"]
-    supported = {"en", "jp"}
+    supported = _SUPPORTED_REGIONS
     regions = [r for r in all_regions if r in supported]
     async with aiohttp.ClientSession() as session:
         version_results = await asyncio.gather(
@@ -358,34 +354,34 @@ async def _check_and_update_charts():
     from helpers.config_loader import get_config
 
     all_regions = get_config()["api"]["region-priority"]
-    supported = {"en", "jp"}
+    supported = _SUPPORTED_REGIONS
     regions = [r for r in all_regions if r in supported]
     merged = _get_merged_multi(_music_cache, regions)
 
     known_music_ids = {m.id for m in merged}
 
-    # fetch all music bundles (jacket, long, short, score)
+    # fetch all music bundles (jacket, long, short, score) for every region
+    # synced: only bundles already on s3, with the hash that was uploaded
     async with aiohttp.ClientSession() as session:
-        jp_assetinfo, en_assetinfo = await asyncio.gather(
-            # synced: only bundles already on s3, with the hash that was uploaded
-            _fetch_json(
-                session,
-                f"{_api_url}/api/pjsk_data/assetinfo?region=jp&filter=music/&synced=true",
-            ),
-            _fetch_json(
-                session,
-                f"{_api_url}/api/pjsk_data/assetinfo?region=en&filter=music/&synced=true",
-            ),
+        assetinfo_results = await asyncio.gather(
+            *[
+                _fetch_json(
+                    session,
+                    f"{_api_url}/api/pjsk_data/assetinfo?region={r}&filter=music/&synced=true",
+                )
+                for r in regions
+            ]
         )
-    if not jp_assetinfo and not en_assetinfo:
+    if not any(assetinfo_results):
         print("[DataWorker] failed to fetch assetinfo, skipping charts")
         return
 
+    # merge in reverse priority so the highest-priority region's bundle hash wins for
+    # ids shared across regions (matches _get_merged_multi base selection)
     all_bundles: dict[str, dict] = {}
-    if en_assetinfo:
-        all_bundles.update(en_assetinfo["bundles"])
-    if jp_assetinfo:
-        all_bundles.update(jp_assetinfo["bundles"])
+    for _region, assetinfo in reversed(list(zip(regions, assetinfo_results))):
+        if assetinfo:
+            all_bundles.update(assetinfo["bundles"])
 
     # parse bundle names into per-music per-type hashes
     # music/jacket/jacket_s_001 -> music_id=1, type=jacket
@@ -631,7 +627,7 @@ async def _hash_asset_files():
     import hashlib
 
     all_regions = get_config()["api"]["region-priority"]
-    supported = {"en", "jp"}
+    supported = _SUPPORTED_REGIONS
     regions = [r for r in all_regions if r in supported]
     merged = _get_merged_multi(_music_cache, regions)
 
